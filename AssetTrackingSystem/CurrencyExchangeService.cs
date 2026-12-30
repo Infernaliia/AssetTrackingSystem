@@ -1,63 +1,77 @@
-﻿using System;
+﻿
 using System.Net.Http;
 using System.Text.Json;
-using System.Threading.Tasks;
-using System.Collections.Generic;
 
-namespace AssetTrackingSystem
+namespace AssetTrackingSystem;
+
+public class CurrencyExchangeService
 {
-    public class CurrencyExchangeService
+    private static readonly HttpClient HttpClient = new()
     {
-        private readonly HttpClient httpClient = new HttpClient();
+        Timeout = TimeSpan.FromSeconds(15)
+    };
 
-        public async Task<decimal> GetExchangeRateAsync(string targetCurrency)
+    private const string ApiBaseUrl = "https://api.frankfurter.dev/v1/latest";
+
+    public async Task<decimal> GetExchangeRateAsync(
+        string targetCurrency,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(targetCurrency))
         {
-            if (targetCurrency != "SEK" &&
-                targetCurrency != "TRY" &&
-                targetCurrency != "USD")
-            {
-                throw new ArgumentException("Unsupported currency.", nameof(targetCurrency));
-            }
-
-            if (targetCurrency == "USD")
-            {
-                return 1m;
-            }
-
-            try
-            {
-                string url = $"https://api.frankfurter.dev/v1/latest?base=USD&symbols={Uri.EscapeDataString(targetCurrency)}";
-
-                using HttpResponseMessage response = await httpClient.GetAsync(url);
-
-                response.EnsureSuccessStatusCode();
-
-                string json = await response.Content.ReadAsStringAsync();
-
-                using JsonDocument document = JsonDocument.Parse(json);
-
-                JsonElement rates = document.RootElement.GetProperty("rates");
-
-                decimal exchangeRate = rates.GetProperty(targetCurrency).GetDecimal();
-
-                return exchangeRate;
-            }
-            catch (HttpRequestException ex)
-            {
-                Console.WriteLine($"Currency API error: {ex.Message}");
-                throw;
-            }
-            catch (JsonException ex)
-            {
-                Console.WriteLine($"Currency API returned invalid JSON: {ex.Message}");
-                throw;
-            }
-            catch (KeyNotFoundException ex)
-            {
-                Console.WriteLine($"Currency rate was missing: {ex.Message}");
-                throw;
-            }
+            throw new ArgumentException(
+                "Currency code cannot be empty.",
+                nameof(targetCurrency));
         }
+
+        string currency = targetCurrency.Trim().ToUpperInvariant();
+
+        if (currency is not ("SEK" or "TRY" or "EUR" or "USD"))
+        {
+            throw new ArgumentException(
+                $"Unsupported currency: {currency}.",
+                nameof(targetCurrency));
+        }
+
+        if (currency == "USD")
+        {
+            return 1m;
+        }
+
+        string url =
+            $"{ApiBaseUrl}?base=USD&symbols={Uri.EscapeDataString(currency)}";
+
+        using HttpResponseMessage response =
+            await HttpClient.GetAsync(url, cancellationToken);
+
+        response.EnsureSuccessStatusCode();
+
+        await using Stream responseStream =
+            await response.Content.ReadAsStreamAsync(cancellationToken);
+
+        using JsonDocument document =
+            await JsonDocument.ParseAsync(
+                responseStream,
+                cancellationToken: cancellationToken);
+
+        if (!document.RootElement.TryGetProperty(
+                "rates",
+                out JsonElement rates) ||
+            !rates.TryGetProperty(
+                currency,
+                out JsonElement rateElement) ||
+            !rateElement.TryGetDecimal(out decimal exchangeRate))
+        {
+            throw new InvalidDataException(
+                $"The currency API did not return a valid USD/{currency} rate.");
+        }
+
+        if (exchangeRate <= 0)
+        {
+            throw new InvalidDataException(
+                $"The USD/{currency} exchange rate must be positive.");
+        }
+
+        return exchangeRate;
     }
 }
-
